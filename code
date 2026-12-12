@@ -1,0 +1,235 @@
+
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// Pin Definitions
+const int TRIG_PIN   = 5;
+const int ECHO_PIN   = 18;
+const int RELAY_PIN  = 15;
+const int GREEN_LED  = 25;
+const int BLUE_LED   = 26;
+const int RED_LED    = 27;
+const int BUZZER_PIN = 14;
+const int BUTTON_PIN = 13;
+
+// Tank Calibration
+const float TANK_HEIGHT_CM = 20.0;
+const float FULL_THRESHOLD = 80.0;
+const float LOW_THRESHOLD  = 20.0;
+
+// Relay Logic (assumes active-HIGH)
+const int RELAY_ON  = HIGH;
+const int RELAY_OFF = LOW;
+
+// Variables
+bool pumpRunning = false;
+bool buzzerMuted = false;
+bool beepState = false;
+
+bool lastButtonReading = HIGH;
+bool stableButtonState = HIGH;
+
+unsigned long lastButtonChange = 0;
+unsigned long lastSensorRead = 0;
+unsigned long lastBeepToggle = 0;
+
+const unsigned long DEBOUNCE_DELAY = 50;
+
+int levelPercent = 0;
+float distance = 0;
+
+// Ultrasonic Sensor
+float getDistanceCM() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+
+  digitalWrite(TRIG_PIN, LOW);
+
+  long duration = pulseIn(ECHO_PIN, HIGH, 30000);
+
+  if (duration == 0) {
+    return TANK_HEIGHT_CM;
+  }
+
+  return (duration * 0.0343) / 2.0;
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(BLUE_LED, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  digitalWrite(RELAY_PIN, RELAY_OFF);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  lcd.init();
+  lcd.backlight();
+
+  lcd.setCursor(0, 0);
+  lcd.print("Water Level Sys");
+
+  lcd.setCursor(0, 1);
+  lcd.print("Starting...");
+
+  delay(1500);
+  lcd.clear();
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  // 1. PUSHBUTTON WITH DEBOUNCING
+
+  bool buttonReading = digitalRead(BUTTON_PIN);
+
+  if (buttonReading != lastButtonReading) {
+    lastButtonChange = now;
+  }
+
+  if (now - lastButtonChange >= DEBOUNCE_DELAY) {
+
+    if (buttonReading != stableButtonState) {
+      stableButtonState = buttonReading;
+
+      if (stableButtonState == LOW) {
+        buzzerMuted = !buzzerMuted;
+
+        if (buzzerMuted) {
+          beepState = false;
+          digitalWrite(BUZZER_PIN, LOW);
+        }
+
+        Serial.println(
+          buzzerMuted ? "BUZZER MUTED" : "BUZZER ACTIVE"
+        );
+      }
+    }
+  }
+
+  lastButtonReading = buttonReading;
+
+
+  // 2. SENSOR READING EVERY 250ms
+
+  if (now - lastSensorRead >= 250) {
+
+    lastSensorRead = now;
+
+    distance = getDistanceCM();
+
+    float waterHeight = TANK_HEIGHT_CM - distance;
+
+    if (waterHeight < 0) {
+      waterHeight = 0;
+    }
+
+    if (waterHeight > TANK_HEIGHT_CM) {
+      waterHeight = TANK_HEIGHT_CM;
+    }
+
+    levelPercent =
+      (int)((waterHeight / TANK_HEIGHT_CM) * 100.0);
+
+
+    // 3. AUTOMATIC PUMP CONTROL
+
+    if (levelPercent <= LOW_THRESHOLD) {
+      pumpRunning = true;
+    }
+    else if (levelPercent >= FULL_THRESHOLD) {
+      pumpRunning = false;
+    }
+
+    digitalWrite(
+      RELAY_PIN,
+      pumpRunning ? RELAY_ON : RELAY_OFF
+    );
+
+
+    // 4. LED INDICATORS
+
+    if (levelPercent >= FULL_THRESHOLD) {
+
+      digitalWrite(GREEN_LED, HIGH);
+      digitalWrite(BLUE_LED, LOW);
+      digitalWrite(RED_LED, LOW);
+
+    }
+    else if (levelPercent > LOW_THRESHOLD) {
+
+      digitalWrite(GREEN_LED, LOW);
+      digitalWrite(BLUE_LED, HIGH);
+      digitalWrite(RED_LED, LOW);
+
+    }
+    else {
+
+      digitalWrite(GREEN_LED, LOW);
+      digitalWrite(BLUE_LED, LOW);
+      digitalWrite(RED_LED, HIGH);
+    }
+
+
+    // 5. LCD DISPLAY
+
+    lcd.setCursor(0, 0);
+    lcd.print("Lvl:");
+    lcd.print(levelPercent);
+    lcd.print("% ");
+
+    lcd.print(buzzerMuted ? "[MUTE] " : "[AUTO] ");
+
+    lcd.setCursor(0, 1);
+    lcd.print("Pump: ");
+    lcd.print(pumpRunning ? "ON       " : "OFF      ");
+
+
+    // 6. SERIAL MONITOR
+
+    Serial.print("Distance: ");
+    Serial.print(distance);
+
+    Serial.print(" cm | Level: ");
+    Serial.print(levelPercent);
+
+    Serial.print("% | Pump: ");
+    Serial.print(pumpRunning ? "ON" : "OFF");
+
+    Serial.print(" | Buzzer: ");
+    Serial.println(buzzerMuted ? "MUTED" : "ACTIVE");
+  }
+
+
+  // 7. BUZZER ALERT
+
+  if (levelPercent <= LOW_THRESHOLD && !buzzerMuted) {
+
+    if (now - lastBeepToggle >= 200) {
+      lastBeepToggle = now;
+      beepState = !beepState;
+
+      digitalWrite(
+        BUZZER_PIN,
+        beepState ? HIGH : LOW
+      );
+    }
+  }
+  else {
+    beepState = false;
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+}
